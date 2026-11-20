@@ -25,11 +25,15 @@ class _GitApi extends RustLibApi {
   final branchUpdates = <String>[];
   final branchPushes = <String>[];
   final createdBranches = <String>[];
+  final tagActions = <String>[];
+  final remoteBranches = <String, List<String>>{};
+  List<String> tags = const [];
+  List<StashEntry> stashes = const [];
   final currentBranches = <String, String>{};
   final pulls = <String>[];
   final pullFailures = <String, String>{};
   final updated = <String>{};
-  Completer<void>? pullGate;
+  final pullGates = <String, Completer<void>>{};
   Completer<void>? branchUpdateGate;
   String? fetchFailure;
 
@@ -41,11 +45,15 @@ class _GitApi extends RustLibApi {
     branchUpdates.clear();
     branchPushes.clear();
     createdBranches.clear();
+    tagActions.clear();
+    remoteBranches.clear();
+    tags = const [];
+    stashes = const [];
     currentBranches.clear();
     pulls.clear();
     pullFailures.clear();
     updated.clear();
-    pullGate = null;
+    pullGates.clear();
     branchUpdateGate = null;
     fetchFailure = null;
   }
@@ -113,7 +121,7 @@ class _GitApi extends RustLibApi {
       {required String path, String? strategy}) async {
     expect(strategy, isNull, reason: 'keep the default ff-only strategy');
     pulls.add(path);
-    if (pullGate != null) await pullGate!.future;
+    await pullGates[path]?.future;
     final failure = pullFailures[path];
     if (failure != null) throw failure;
     updated.add(path);
@@ -139,7 +147,26 @@ class _GitApi extends RustLibApi {
   Future<String> crateApiGitGetRepoState({required String path}) async => '';
 
   @override
-  Future<List<String>> crateApiGitGetTags({required String path}) async => [];
+  Future<List<String>> crateApiGitGetTags({required String path}) async => tags;
+
+  @override
+  Future<String> crateApiGitCreateTag({
+    required String path,
+    required String name,
+    required String message,
+    String? oid,
+  }) async {
+    expect(oid, isNull);
+    tagActions.add('create:$path:$name');
+    return '';
+  }
+
+  @override
+  Future<String> crateApiGitPushTag(
+      {required String path, required String name}) async {
+    tagActions.add('push:$path:$name');
+    return '';
+  }
 
   @override
   Future<List<RemoteInfo>> crateApiGitGetRemotes(
@@ -148,12 +175,12 @@ class _GitApi extends RustLibApi {
 
   @override
   Future<List<StashEntry>> crateApiGitStashList({required String path}) async =>
-      [];
+      stashes;
 
   @override
   Future<List<String>> crateApiGitGetRemoteBranches(
           {required String path}) async =>
-      [];
+      remoteBranches[path] ?? const [];
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -277,6 +304,49 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('sidebar expands remote branches, tags and stashes separately',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1100, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    api.remoteBranches['/workspace/api'] =
+        List.generate(12, (i) => 'origin/branch-${i + 1}');
+    api.tags = List.generate(12, (i) => 'tag-${i + 1}');
+    api.stashes = List.generate(
+        12, (i) => StashEntry(index: BigInt.from(i), message: 'stash-${i + 1}'));
+    await openWorkspace(tester);
+
+    final loadMore = find.text('加载更多');
+    for (final prefix in ['origin/branch', 'tag', 'stash']) {
+      expect(find.text('$prefix-10'), findsOneWidget);
+      expect(find.text('$prefix-11'), findsNothing);
+    }
+    expect(loadMore, findsNWidgets(3));
+
+    for (final prefix in ['origin/branch', 'tag', 'stash']) {
+      expect(find.text('$prefix-11'), findsNothing);
+      await tester.tap(loadMore.first);
+      await tester.pumpAndSettle();
+      expect(find.text('$prefix-12'), findsOneWidget);
+    }
+    expect(loadMore, findsNothing);
+  });
+
+  testWidgets('repo menu searches remote branches beyond its default ten',
+      (tester) async {
+    api.remoteBranches['/workspace/web'] =
+        List.generate(12, (i) => 'origin/web-branch-${i + 1}');
+    await openWorkspace(tester);
+    await openRepoMenu(tester, 'web');
+
+    expect(find.text('origin/web-branch-10'), findsOneWidget);
+    expect(find.text('origin/web-branch-11'), findsNothing);
+    expect(find.text('加载更多'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'web-branch-12');
+    await tester.pumpAndSettle();
+    expect(find.text('origin/web-branch-12'), findsOneWidget);
+    expect(find.text('加载更多'), findsNothing);
+  });
+
   testWidgets('repo menu updates the clicked repo using its live branch',
       (tester) async {
     api.currentBranches['/workspace/web'] = 'develop';
@@ -332,6 +402,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.createdBranches, isEmpty);
   });
+
+  for (final push in [false, true]) {
+    final action = push ? 'creates and pushes' : 'creates';
+    testWidgets('repo menu $action a tag in the clicked repo',
+        (tester) async {
+      await openWorkspace(tester);
+      await openRepoMenu(tester, 'web');
+      await tester.tap(find.text('添加标签…'));
+      await tester.pumpAndSettle();
+      expect(find.text('web · 在 HEAD 上打标签'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'v1.0');
+      if (push) {
+        await tester.tap(find.byTooltip('更多创建方式'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(push ? '创建并推送' : '创建'));
+      await tester.pumpAndSettle();
+      expect(api.tagActions, [
+        'create:/workspace/web:v1.0',
+        if (push) 'push:/workspace/web:v1.0',
+      ]);
+      expect(find.text('workspace / api'), findsOneWidget);
+    });
+  }
 
   testWidgets('active repo menu creates and refreshes its branch',
       (tester) async {
@@ -403,6 +497,34 @@ void main() {
     expect(find.text('拉取完成。已拉取 2 个仓库'), findsOneWidget);
   });
 
+  testWidgets('pull refreshes each repo while the next repo is still pulling',
+      (tester) async {
+    api.repos = [
+      ..._repos,
+      const RepoRef(path: '/workspace/db', name: 'db', branch: 'main'),
+    ];
+    final webPull = api.pullGates['/workspace/web'] = Completer<void>();
+    final dbPull = api.pullGates['/workspace/db'] = Completer<void>();
+    await openWorkspace(tester);
+    await tester.tap(find.text('web').last);
+    await tester.pumpAndSettle();
+    expect(find.text('↓3'), findsNWidgets(5));
+
+    await tester.tap(find.text('拉取'));
+    await tester.pumpAndSettle();
+    expect(api.pulls, ['/workspace/api', '/workspace/web']);
+    expect(find.text('↓3'), findsNWidgets(4));
+
+    webPull.complete();
+    await tester.pumpAndSettle();
+    expect(api.pulls, ['/workspace/api', '/workspace/web', '/workspace/db']);
+    expect(find.text('↓3'), findsOneWidget);
+
+    dbPull.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('↓3'), findsNothing);
+  });
+
   testWidgets('pull shortcut continues after failure and refreshes other repos',
       (tester) async {
     await openWorkspace(tester);
@@ -436,14 +558,14 @@ void main() {
   testWidgets('pull stays serial and cannot be started twice while busy',
       (tester) async {
     await openWorkspace(tester);
-    api.pullGate = Completer<void>();
+    final pull = api.pullGates['/workspace/api'] = Completer<void>();
     await tester.tap(find.text('拉取'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('拉取'));
     await tester.pumpAndSettle();
     expect(api.pulls, ['/workspace/api']);
 
-    api.pullGate!.complete();
+    pull.complete();
     await tester.pumpAndSettle();
     expect(api.pulls, ['/workspace/api', '/workspace/web']);
   });

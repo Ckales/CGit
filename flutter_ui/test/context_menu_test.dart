@@ -141,7 +141,8 @@ void main() {
     expect(opened, isEmpty);
     await mouse.removePointer();
   });
-  Future<void> openSearch(WidgetTester tester, {bool long = false}) async {
+  Future<void> openSearch(WidgetTester tester,
+      {bool long = false, bool capped = false}) async {
     await tester.pumpWidget(MaterialApp(
       home: Theming(
         palette: Palette.dark,
@@ -155,7 +156,8 @@ void main() {
                       MenuAction('更新', () {}),
                       const MenuAction.header('本地分支'),
                       MenuAction('main', () {}),
-                      const MenuAction.header('远端分支'),
+                      MenuAction.header('远端分支',
+                          initialVisibleCount: capped ? 10 : null),
                       MenuAction('origin/Feature-Menu', () {}),
                       if (long)
                         for (var i = 0; i < 100; i++)
@@ -225,5 +227,67 @@ void main() {
     expect(find.text('origin/Feature-Menu').hitTestable(), findsOneWidget);
     expect(tester.getTopLeft(find.byType(TextField)), top);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('configured groups expand in place without changing other groups',
+      (tester) async {
+    final selected = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Theming(
+        palette: Palette.dark,
+        child: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showRepoMenu(
+              context: context,
+              position: const Offset(40, 40),
+              items: [
+                const MenuAction.header('远端分支', initialVisibleCount: 10),
+                for (var i = 0; i < 12; i++)
+                  MenuAction('origin/branch-$i', () => selected.add('$i')),
+                const MenuAction.header('标签', initialVisibleCount: 10),
+                for (var i = 0; i < 12; i++)
+                  MenuAction('tag-$i', () => selected.add('tag-$i')),
+              ],
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('origin/branch-9'), findsOneWidget);
+    expect(find.text('origin/branch-10'), findsNothing);
+    expect(find.text('tag-9'), findsOneWidget);
+    expect(find.text('tag-10'), findsNothing);
+    expect(find.text('加载更多'), findsNWidgets(2));
+
+    await tester.tap(find.text('加载更多').first);
+    await tester.pumpAndSettle();
+    expect(find.text('origin/branch-10'), findsOneWidget);
+    expect(find.text('origin/branch-11'), findsOneWidget);
+    expect(find.text('tag-10'), findsNothing);
+    expect(find.text('加载更多'), findsOneWidget);
+
+    await tester.tap(find.text('origin/branch-11'));
+    await tester.pumpAndSettle();
+    expect(selected, ['11']);
+  });
+
+  testWidgets('search includes hidden group items and hides expand rows',
+      (tester) async {
+    await openSearch(tester, long: true, capped: true);
+    // The expansion policy applies to any configured group, including a
+    // branch list whose matching item falls beyond the collapsed prefix.
+    await tester.enterText(find.byType(TextField), 'branch-99');
+    await tester.pumpAndSettle();
+    expect(find.text('origin/branch-99'), findsOneWidget);
+    expect(find.text('加载更多'), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    expect(find.text('origin/branch-0'), findsOneWidget);
+    expect(find.text('origin/branch-10'), findsNothing);
+    expect(find.text('加载更多'), findsOneWidget);
   });
 }

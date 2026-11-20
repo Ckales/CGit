@@ -28,11 +28,12 @@ class MenuAction {
       this.current = false,
       this.sublabel = '',
       this.onRemove})
-      : header = false;
+      : header = false,
+        initialVisibleCount = null;
 
   /// A non-clickable group title ("最近的项目"). Every header after the first
   /// draws a divider above itself, so no separate divider entry is needed.
-  const MenuAction.header(this.label)
+  const MenuAction.header(this.label, {this.initialVisibleCount})
       : onTap = _noop,
         danger = false,
         enabled = false,
@@ -67,6 +68,10 @@ class MenuAction {
   final Future<void> Function()? onRemove;
 
   final bool header;
+
+  /// Caps this group's rows while the menu is browsing. Searching reveals
+  /// every matching row in the group.
+  final int? initialVisibleCount;
 
   static void _noop() {}
 }
@@ -108,7 +113,8 @@ Future<void> showRepoMenu({
   // InheritedTheme, so it doesn't follow the menu there.
   final navigator = Navigator.of(context);
   final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
-  final remaining = [...items];
+  final remaining = [for (final (index, item) in items.indexed) (index, item)];
+  final expandedGroups = <int>{};
   var query = '';
 
   final picked = await navigator.push(_MenuRoute(
@@ -119,19 +125,47 @@ Future<void> showRepoMenu({
     minWidth: searchHint == null ? minWidth : max(minWidth, 260),
     child: StatefulBuilder(builder: (context, setState) {
       final filtered = remaining
-          .where((item) =>
-              item.header ||
-              item.label.toLowerCase().contains(query) ||
-              item.sublabel.toLowerCase().contains(query))
+          .where((entry) =>
+              entry.$2.header ||
+              entry.$2.label.toLowerCase().contains(query) ||
+              entry.$2.sublabel.toLowerCase().contains(query))
           .toList();
-      final visible = [
-        for (final (i, item) in filtered.indexed)
-          // Hide group headers when none of their entries remain.
-          if (!item.header ||
-              (i + 1 < filtered.length && !filtered[i + 1].header))
-            item,
-      ];
-      final hasChecks = visible.any((item) => item.checked);
+      final visible =
+          <({int? sourceIndex, MenuAction? item, VoidCallback? expand})>[];
+      var groupHeaderIndex = -1;
+      int? groupLimit;
+      var groupRowCount = 0;
+
+      for (final (filteredIndex, entry) in filtered.indexed) {
+        final item = entry.$2;
+        if (item.header) {
+          if (filteredIndex + 1 == filtered.length ||
+              filtered[filteredIndex + 1].$2.header) {
+            continue;
+          }
+          groupHeaderIndex = entry.$1;
+          groupLimit = query.isEmpty && !expandedGroups.contains(entry.$1)
+              ? item.initialVisibleCount
+              : null;
+          groupRowCount = 0;
+          visible.add((sourceIndex: entry.$1, item: item, expand: null));
+          continue;
+        }
+
+        final rowIndex = groupRowCount++;
+        if (groupLimit == null || rowIndex < groupLimit) {
+          visible.add((sourceIndex: entry.$1, item: item, expand: null));
+        } else if (rowIndex == groupLimit) {
+          final headerIndex = groupHeaderIndex;
+          visible.add((
+            sourceIndex: null,
+            item: null,
+            expand: () => setState(() => expandedGroups.add(headerIndex)),
+          ));
+        }
+      }
+
+      final hasChecks = visible.any((entry) => entry.item?.checked ?? false);
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -175,21 +209,26 @@ Future<void> showRepoMenu({
                       child:
                           Text('无匹配结果', style: ui.copyWith(color: p.textDim)),
                     ),
-                  for (final (i, item) in visible.indexed)
-                    item.header
-                        ? _MenuHeader(item.label, palette: p, first: i == 0)
-                        : _MenuRow(
-                            item,
-                            palette: p,
-                            hasChecks: hasChecks,
-                            onRemove: item.onRemove == null
-                                ? null
-                                : () async {
-                                    await item.onRemove!();
-                                    if (!context.mounted) return;
-                                    setState(() => remaining.remove(item));
-                                  },
-                          ),
+                  for (final (i, entry) in visible.indexed)
+                    if (entry.expand != null)
+                      _MenuExpandRow(palette: p, onTap: entry.expand!)
+                    else if (entry.item!.header)
+                      _MenuHeader(entry.item!.label, palette: p, first: i == 0)
+                    else
+                      _MenuRow(
+                        entry.item!,
+                        palette: p,
+                        hasChecks: hasChecks,
+                        onRemove: entry.item!.onRemove == null
+                            ? null
+                            : () async {
+                                await entry.item!.onRemove!();
+                                if (!context.mounted) return;
+                                setState(() => remaining.removeWhere(
+                                    (candidate) =>
+                                        candidate.$1 == entry.sourceIndex));
+                              },
+                      ),
                 ],
               ),
             ),
@@ -406,6 +445,30 @@ class _MenuHeaderState extends State<_MenuHeader> {
           letterSpacing: 0.4,
         ),
       ),
+    );
+  }
+}
+
+class _MenuExpandRow extends StatelessWidget {
+  const _MenuExpandRow({required this.palette, required this.onTap});
+
+  final Palette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: palette.accent,
+        textStyle: ui,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        minimumSize: const Size(0, 26),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      child: const Text('加载更多'),
     );
   }
 }

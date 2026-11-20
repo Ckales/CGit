@@ -35,6 +35,10 @@ import 'syntax_theme.dart';
 import 'update_check.dart';
 import 'watch_debounce.dart';
 
+const _initialRefRows = 10;
+
+enum _SidebarGroup { remoteBranches, tags, stashes }
+
 Future<void> main(List<String> args) async {
   // The Rust library must load before the first repository call.
   WidgetsFlutterBinding.ensureInitialized();
@@ -303,6 +307,7 @@ class _RepoScreenState extends State<RepoScreen> {
   AiSettings? _ai;
   List<StashEntry> _stashes = const [];
   List<String> _remoteBranches = const [];
+  final _expandedSidebarGroups = <_SidebarGroup>{};
 
   /// Search is a separate view over history rather than a filter on the graph:
   /// searchCommits returns a flat list with no parent links, so there are no
@@ -547,6 +552,7 @@ class _RepoScreenState extends State<RepoScreen> {
     setState(() {
       _git = Git(repo.path);
       _repoName = repo.name;
+      if (_repoPath != repo.path) _expandedSidebarGroups.clear();
       _repoPath = repo.path;
       _historyGeneration++;
       _graph = const GraphLayout([], 1);
@@ -611,8 +617,21 @@ class _RepoScreenState extends State<RepoScreen> {
     return tracking;
   }
 
-  /// One repo's tracking. The active repo's is [_tracking], read on every
-  /// refresh; siblings' only move on a full refresh.
+  Future<void> _refreshPulledRepoTracking(Git git, int opened) async {
+    if (!mounted || opened != _workspaceOpen) return;
+    try {
+      final tracking = await git.tracking();
+      if (!mounted || opened != _workspaceOpen) return;
+      setState(() {
+        _repoTracking = {..._repoTracking, git.repo: tracking};
+        if (git.repo == _repoPath) _tracking = tracking;
+      });
+    } on GitError catch (e) {
+      debugPrint('tracking of ${git.repo} failed: $e');
+    }
+  }
+
+  /// One repo's tracking. The active repo uses [_tracking] in all panels.
   Tracking? _trackingOf(String path) =>
       path == _repoPath ? _tracking : _repoTracking[path];
 
@@ -691,6 +710,7 @@ class _RepoScreenState extends State<RepoScreen> {
       searchHint: '搜索分支和操作',
       items: [
         MenuAction("从 '$base' 新建分支…", () => _newBranch(base: base, repo: repo)),
+        MenuAction('添加标签…', () => _newTag(repo: repo)),
         MenuAction(
             '更新',
             () => _network(
@@ -716,9 +736,8 @@ class _RepoScreenState extends State<RepoScreen> {
                     _checkoutInRepo(repo, b.name, () => git.checkout(b.name)),
             current: b.isCurrent,
           ),
-        // Every remote branch as git lists it, matching the 远端分支 panel.
         if (remotes.isNotEmpty) ...[
-          const MenuAction.header('远端分支'),
+          const MenuAction.header('远端分支', initialVisibleCount: _initialRefRows),
           for (final full in remotes)
             MenuAction(
               full,
@@ -1111,21 +1130,28 @@ class _RepoScreenState extends State<RepoScreen> {
     }
   }
 
-  Future<void> _newTag({String? oid}) async {
+  Future<void> _newTag({String? oid, RepoRef? repo}) async {
+    final git = repo == null ? _git : Git(repo.path);
+    if (git == null) return;
+    final target = oid == null ? 'HEAD' : oid.substring(0, 7);
     final picked = await promptTagName(
       context,
-      title: oid == null ? '在 HEAD 上打标签' : '在 ${oid.substring(0, 7)} 上打标签',
+      title: '${repo == null ? '' : '${repo.name} · '}在 $target 上打标签',
     );
-    if (picked == null || picked.name.trim().isEmpty) return;
+    if (!mounted || picked == null || picked.name.trim().isEmpty) return;
     final name = picked.name.trim();
     if (picked.submit == TagSubmit.create) {
-      await _stashAction('打标签 $name', () => _git!.createTag(name, oid: oid));
+      await _stashAction(
+        '打标签 $name',
+        () => git.createTag(name, oid: oid),
+        target: git,
+      );
       return;
     }
     await _network('打标签并推送 $name', (git) async {
       await git.createTag(name, oid: oid);
       return git.pushTag(name);
-    });
+    }, target: git);
   }
 
   /* ---------- branches ---------- */
@@ -1537,14 +1563,15 @@ class _RepoScreenState extends State<RepoScreen> {
     String label,
     Future<String> Function() action, {
     String? confirm,
+    Git? target,
   }) async {
-    final git = _git;
+    final git = target ?? _git;
     if (git == null) return;
     if (confirm != null && !await _confirm(title: label, body: confirm)) return;
 
     try {
       final out = await action();
-      await _refresh();
+      if (git.repo == _repoPath) await _refresh();
       if (mounted) {
         setState(() => _status = out.trim().isEmpty ? '已$label' : out.trim());
       }
@@ -1643,6 +1670,7 @@ class _RepoScreenState extends State<RepoScreen> {
   /// the user switches repos, and let one failure leave the others runnable.
   Future<void> _pull() {
     final repos = List<RepoRef>.of(_workspaceRepos);
+    final opened = _workspaceOpen;
     return _network('拉取', (_) async {
       final failures = <String>[];
       var last = '';
@@ -1651,12 +1679,14 @@ class _RepoScreenState extends State<RepoScreen> {
           setState(
               () => _status = '正在拉取 ${repo.name}（${i + 1}/${repos.length}）…');
         }
+        final git = Git(repo.path);
         try {
-          last = await Git(repo.path).pull();
+          last = await git.pull();
         } on GitError catch (e) {
           failures
               .add(repos.length > 1 ? '${repo.name}：${e.message}' : e.message);
         }
+        await _refreshPulledRepoTracking(git, opened);
       }
       if (failures.isNotEmpty) throw GitError(failures.join('；'));
       return repos.length > 1 ? '已拉取 ${repos.length} 个仓库' : last;
@@ -2320,6 +2350,28 @@ class _RepoScreenState extends State<RepoScreen> {
     }
   }
 
+  bool _hasMoreSidebarItems(_SidebarGroup group, int count) =>
+      count > _initialRefRows && !_expandedSidebarGroups.contains(group);
+
+  Iterable<T> _sidebarItems<T>(_SidebarGroup group, List<T> items) =>
+      _hasMoreSidebarItems(group, items.length)
+          ? items.take(_initialRefRows)
+          : items;
+
+  Widget _sidebarLoadMore(Palette p, _SidebarGroup group) => TextButton(
+        onPressed: () => setState(() => _expandedSidebarGroups.add(group)),
+        style: TextButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          foregroundColor: p.accent,
+          textStyle: ui,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          minimumSize: const Size(0, 26),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: const RoundedRectangleBorder(),
+        ),
+        child: const Text('加载更多'),
+      );
+
   Widget _sidebar(Palette p) {
     return Container(
       decoration: BoxDecoration(
@@ -2411,7 +2463,8 @@ class _RepoScreenState extends State<RepoScreen> {
             ),
           if (_remoteBranches.isNotEmpty) ...[
             _SectionHead(label: '远端分支', palette: p),
-            for (final rb in _remoteBranches)
+            for (final rb
+                in _sidebarItems(_SidebarGroup.remoteBranches, _remoteBranches))
               ContextMenuRegion(
                 items: () => [
                   MenuAction('检出', () => _checkoutRef(rb)),
@@ -2429,6 +2482,9 @@ class _RepoScreenState extends State<RepoScreen> {
                   onTap: () => _checkoutRef(rb),
                 ),
               ),
+            if (_hasMoreSidebarItems(
+                _SidebarGroup.remoteBranches, _remoteBranches.length))
+              _sidebarLoadMore(p, _SidebarGroup.remoteBranches),
           ],
           _SectionHead(
             label: '标签',
@@ -2437,7 +2493,7 @@ class _RepoScreenState extends State<RepoScreen> {
                 ? null
                 : _SectionAction('＋', '在 HEAD 上打标签', () => _newTag()),
           ),
-          for (final tag in _tags)
+          for (final tag in _sidebarItems(_SidebarGroup.tags, _tags))
             ContextMenuRegion(
               items: () => [
                 MenuAction('推送标签到远端',
@@ -2470,6 +2526,8 @@ class _RepoScreenState extends State<RepoScreen> {
                 onTap: () => _checkoutRef(tag),
               ),
             ),
+          if (_hasMoreSidebarItems(_SidebarGroup.tags, _tags.length))
+            _sidebarLoadMore(p, _SidebarGroup.tags),
           _SectionHead(
             label: '储藏',
             palette: p,
@@ -2479,7 +2537,7 @@ class _RepoScreenState extends State<RepoScreen> {
                     _saveStash();
                   }),
           ),
-          for (final st in _stashes)
+          for (final st in _sidebarItems(_SidebarGroup.stashes, _stashes))
             ContextMenuRegion(
               items: () => _stashMenu(st),
               child: _SidebarRow(
@@ -2498,6 +2556,8 @@ class _RepoScreenState extends State<RepoScreen> {
                 ),
               ),
             ),
+          if (_hasMoreSidebarItems(_SidebarGroup.stashes, _stashes.length))
+            _sidebarLoadMore(p, _SidebarGroup.stashes),
         ],
       ),
     );

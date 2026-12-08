@@ -38,6 +38,7 @@ void main() {
     expect(labels, contains('检出'));
     expect(labels, contains("将 'feature' 合并到 'main' 中"));
     expect(labels, contains("从 'feature' 新建分支…"));
+    expect(labels, contains('创建标签…'));
   });
 
   test('the checked-out branch drops the two no-op entries', () {
@@ -105,6 +106,7 @@ void main() {
     expect(calls, [
       BranchCommand.checkout,
       BranchCommand.newFrom,
+      BranchCommand.createTag,
       BranchCommand.mergeInto,
       BranchCommand.update,
       BranchCommand.push,

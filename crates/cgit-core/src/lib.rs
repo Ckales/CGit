@@ -552,22 +552,25 @@ pub fn get_tags(path: String) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for t in refs.tags().map_err(|e| e.to_string())? {
         let t = t.map_err(|e| e.to_string())?;
-        let time = repo.find_tag(t.id()).ok().and_then(|tag| {
-            tag.tagger()
-                .ok()
-                .flatten()
-                .and_then(|tagger| tagger.time().ok())
-                .map(|time| time.seconds)
-        });
+        // Like Git's creatordate, use the tagger date or the commit's committer date.
+        let time = repo
+            .find_object(t.id())
+            .ok()
+            .and_then(|object| match object.kind {
+                gix::objs::Kind::Tag => object
+                    .into_tag()
+                    .tagger()
+                    .ok()
+                    .flatten()
+                    .and_then(|tagger| tagger.time().ok()),
+                gix::objs::Kind::Commit => object.into_commit().time().ok(),
+                _ => None,
+            })
+            .map(|time| time.seconds);
         out.push((t.name().shorten().to_string(), time));
     }
 
-    if out.iter().all(|(_, time)| time.is_some()) {
-        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    } else {
-        // Lightweight tags have no creation time; do not pretend their target commit time is one.
-        out.sort_by(|a, b| b.0.cmp(&a.0));
-    }
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     Ok(out.into_iter().map(|(name, _)| name).collect())
 }
 
@@ -3270,31 +3273,55 @@ mod tests {
     }
 
     #[test]
-    fn tags_fall_back_to_name_descending_without_complete_timestamps() {
-        let path = temp_repo("tag-order");
-        for (name, date) in [
-            ("z-old", "2020-01-01T00:00:00 +0000"),
-            ("a-new", "2021-01-01T00:00:00 +0000"),
-        ] {
+    fn tags_sort_by_date_even_with_lightweight_and_undated_tags() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = std::env::temp_dir().join(format!("cgit-tag-order-{}", std::process::id()));
+        let path = dir.to_str().unwrap();
+        run_git(
+            source.to_str().unwrap(),
+            &["clone", "--bare", "--no-tags", "--shared", ".", path],
+        )
+        .unwrap();
+        let commit_time: i64 = run_git(path, &["show", "-s", "--format=%ct", "HEAD"])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for (name, time) in [("1.1.9", commit_time - 1), ("1.1.11", commit_time + 1)] {
             let output = git_cmd()
                 .arg("-C")
-                .arg(&path)
-                .args(["tag", "-a", name, "-m", name])
-                .env("GIT_COMMITTER_DATE", date)
+                .arg(path)
+                .args([
+                    "-c",
+                    "user.name=CGit Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "tag",
+                    "--no-sign",
+                    "-a",
+                    name,
+                    "-m",
+                    name,
+                ])
+                .env("GIT_COMMITTER_DATE", format!("{time} +0000"))
                 .output()
                 .unwrap();
-            assert!(output.status.success());
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
 
-        assert_eq!(get_tags(path.clone()).unwrap(), vec!["a-new", "z-old"]);
-
-        run_git(&path, &["tag", "zz-lightweight"]).unwrap();
+        run_git(path, &["tag", "--no-sign", "1.1.10", "HEAD"]).unwrap();
+        run_git(path, &["tag", "--no-sign", "1.1.1", "HEAD"]).unwrap();
+        run_git(path, &["tag", "--no-sign", "zz-tree", "HEAD^{tree}"]).unwrap();
+        let tags = get_tags(path.to_owned());
+        let _ = std::fs::remove_dir_all(dir);
         assert_eq!(
-            get_tags(path.clone()).unwrap(),
-            vec!["zz-lightweight", "z-old", "a-new"]
+            tags.unwrap(),
+            ["1.1.11", "1.1.10", "1.1.1", "1.1.9", "zz-tree"]
         );
-
-        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]

@@ -6,6 +6,7 @@ import 'git.dart';
 enum BranchCommand {
   checkout,
   newFrom,
+  createTag,
   mergeInto,
   update,
   push,
@@ -30,6 +31,7 @@ List<MenuAction> branchMenu({
   return [
     if (!branch.isCurrent) MenuAction('检出', () => run(BranchCommand.checkout)),
     MenuAction("从 '$name' 新建分支…", () => run(BranchCommand.newFrom)),
+    MenuAction('创建标签…', () => run(BranchCommand.createTag)),
     // Merging needs somewhere to merge *into*; a detached HEAD has no name to
     // put in the label and no branch to receive the merge.
     if (!branch.isCurrent && currentBranch.isNotEmpty)

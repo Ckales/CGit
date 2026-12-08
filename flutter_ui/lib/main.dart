@@ -307,6 +307,7 @@ class _RepoScreenState extends State<RepoScreen> {
   AiSettings? _ai;
   List<StashEntry> _stashes = const [];
   List<String> _remoteBranches = const [];
+  bool _remoteBranchesExpanded = false;
   final _expandedSidebarGroups = <_SidebarGroup>{};
 
   /// Search is a separate view over history rather than a filter on the graph:
@@ -1034,7 +1035,7 @@ class _RepoScreenState extends State<RepoScreen> {
           CommitCommand.cherryPick =>
             _stashAction('拣选 ${_short(c)}', () => _git!.cherryPick(c.id)),
           CommitCommand.rebaseFrom => _openRebase(c.id),
-          CommitCommand.tag => _newTag(oid: c.id),
+          CommitCommand.tag => _newTag(target: c.id, label: _short(c)),
           CommitCommand.patchToClipboard => _patchToClipboard(c),
           CommitCommand.patchToFile => _patchToFile(c),
         },
@@ -1130,26 +1131,29 @@ class _RepoScreenState extends State<RepoScreen> {
     }
   }
 
-  Future<void> _newTag({String? oid, RepoRef? repo}) async {
+  Future<void> _newTag({
+    String? target,
+    String label = 'HEAD',
+    RepoRef? repo,
+  }) async {
     final git = repo == null ? _git : Git(repo.path);
     if (git == null) return;
-    final target = oid == null ? 'HEAD' : oid.substring(0, 7);
     final picked = await promptTagName(
       context,
-      title: '${repo == null ? '' : '${repo.name} · '}在 $target 上打标签',
+      title: '${repo == null ? '' : '${repo.name} · '}在 $label 上打标签',
     );
     if (!mounted || picked == null || picked.name.trim().isEmpty) return;
     final name = picked.name.trim();
     if (picked.submit == TagSubmit.create) {
       await _stashAction(
         '打标签 $name',
-        () => git.createTag(name, oid: oid),
+        () => git.createTag(name, oid: target),
         target: git,
       );
       return;
     }
     await _network('打标签并推送 $name', (git) async {
-      await git.createTag(name, oid: oid);
+      await git.createTag(name, oid: target);
       return git.pushTag(name);
     }, target: git);
   }
@@ -1198,6 +1202,8 @@ class _RepoScreenState extends State<RepoScreen> {
               '已切换到 ${b.name}', () => _git!.checkout(b.name),
               followHead: true),
           BranchCommand.newFrom => _newBranch(base: b.name),
+          BranchCommand.createTag =>
+            _newTag(target: 'refs/heads/${b.name}', label: b.name),
           BranchCommand.mergeInto =>
             _stashAction('合并 ${b.name}', () => _git!.mergeBranch(b.name)),
           BranchCommand.update =>
@@ -2461,14 +2467,25 @@ class _RepoScreenState extends State<RepoScreen> {
                 tooltip: r.url,
               ),
             ),
-          if (_remoteBranches.isNotEmpty) ...[
-            _SectionHead(label: '远端分支', palette: p),
+          if (_remoteBranches.isNotEmpty)
+            _SectionHead(
+              label: '远端分支',
+              palette: p,
+              disclosure: (
+                expanded: _remoteBranchesExpanded,
+                toggle: () => setState(
+                    () => _remoteBranchesExpanded = !_remoteBranchesExpanded),
+              ),
+            ),
+          if (_remoteBranchesExpanded && _remoteBranches.isNotEmpty) ...[
             for (final rb
                 in _sidebarItems(_SidebarGroup.remoteBranches, _remoteBranches))
               ContextMenuRegion(
                 items: () => [
                   MenuAction('检出', () => _checkoutRef(rb)),
                   MenuAction("从 '$rb' 新建分支…", () => _newBranch(base: rb)),
+                  MenuAction('创建标签…',
+                      () => _newTag(target: 'refs/remotes/$rb', label: rb)),
                   MenuAction(
                     '删除远端分支',
                     () => _deleteRemoteBranch(rb),
@@ -3450,14 +3467,21 @@ class _SectionAction {
 }
 
 class _SectionHead extends StatelessWidget {
-  const _SectionHead({required this.label, required this.palette, this.action});
+  const _SectionHead({
+    required this.label,
+    required this.palette,
+    this.action,
+    this.disclosure,
+  });
   final String label;
   final Palette palette;
   final _SectionAction? action;
+  final ({bool expanded, VoidCallback toggle})? disclosure;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final disclosure = this.disclosure;
+    final heading = Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 6, 6),
       child: Row(
         children: [
@@ -3467,6 +3491,12 @@ class _SectionHead extends StatelessWidget {
                 color: palette.textDim, fontSize: 11, letterSpacing: 0.4),
           ),
           const Spacer(),
+          if (disclosure != null)
+            Icon(
+              disclosure.expanded ? Icons.expand_more : Icons.chevron_right,
+              size: 14,
+              color: palette.textDim,
+            ),
           if (action != null)
             Tooltip(
               message: action!.tooltip,
@@ -3484,6 +3514,12 @@ class _SectionHead extends StatelessWidget {
             ),
         ],
       ),
+    );
+    if (disclosure == null) return heading;
+    return Semantics(
+      button: true,
+      expanded: disclosure.expanded,
+      child: InkWell(onTap: disclosure.toggle, child: heading),
     );
   }
 }

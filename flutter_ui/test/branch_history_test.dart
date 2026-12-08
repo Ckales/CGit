@@ -183,6 +183,8 @@ void main() {
   testWidgets('clicking a remote branch checks it out before showing history',
       (tester) async {
     await openRepo(tester);
+    await tester.tap(find.text('远端分支'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('origin/feature'));
     await tester.pumpAndSettle();
     expect(api.remoteCheckouts, ['origin/feature']);

@@ -26,6 +26,8 @@ class _GitApi extends RustLibApi {
   final branchPushes = <String>[];
   final createdBranches = <String>[];
   final tagActions = <String>[];
+  final tagTargets = <String?>[];
+  List<String> otherBranches = const [];
   final remoteBranches = <String, List<String>>{};
   List<String> tags = const [];
   List<StashEntry> stashes = const [];
@@ -46,6 +48,8 @@ class _GitApi extends RustLibApi {
     branchPushes.clear();
     createdBranches.clear();
     tagActions.clear();
+    tagTargets.clear();
+    otherBranches = const [];
     remoteBranches.clear();
     tags = const [];
     stashes = const [];
@@ -69,7 +73,11 @@ class _GitApi extends RustLibApi {
   @override
   Future<List<BranchInfo>> crateApiGitGetBranches(
           {required String path}) async =>
-      [BranchInfo(name: currentBranches[path] ?? 'main', isCurrent: true)];
+      [
+        BranchInfo(name: currentBranches[path] ?? 'main', isCurrent: true),
+        for (final name in otherBranches)
+          BranchInfo(name: name, isCurrent: false),
+      ];
 
   @override
   Future<Tracking> crateApiGitGetBranchTracking({required String path}) async {
@@ -156,7 +164,7 @@ class _GitApi extends RustLibApi {
     required String message,
     String? oid,
   }) async {
-    expect(oid, isNull);
+    tagTargets.add(oid);
     tagActions.add('create:$path:$name');
     return '';
   }
@@ -316,6 +324,11 @@ void main() {
     await openWorkspace(tester);
 
     final loadMore = find.text('加载更多');
+    final remoteHeading = find.text('远端分支');
+    expect(find.text('origin/branch-1'), findsNothing);
+    expect(loadMore, findsNWidgets(2));
+    await tester.tap(remoteHeading);
+    await tester.pumpAndSettle();
     for (final prefix in ['origin/branch', 'tag', 'stash']) {
       expect(find.text('$prefix-10'), findsOneWidget);
       expect(find.text('$prefix-11'), findsNothing);
@@ -329,6 +342,14 @@ void main() {
       expect(find.text('$prefix-12'), findsOneWidget);
     }
     expect(loadMore, findsNothing);
+    await tester.tap(remoteHeading);
+    await tester.pumpAndSettle();
+    expect(find.text('origin/branch-1'), findsNothing);
+    expect(find.text('tag-12'), findsOneWidget);
+    expect(find.text('stash-12'), findsOneWidget);
+    await tester.tap(remoteHeading);
+    await tester.pumpAndSettle();
+    expect(find.text('origin/branch-12'), findsOneWidget);
   });
 
   testWidgets('repo menu searches remote branches beyond its default ten',
@@ -423,7 +444,43 @@ void main() {
         'create:/workspace/web:v1.0',
         if (push) 'push:/workspace/web:v1.0',
       ]);
+      expect(api.tagTargets, [null]);
       expect(find.text('workspace / api'), findsOneWidget);
+    });
+  }
+
+  for (final (branch, ref, push) in [
+    ('main', 'refs/heads/main', false),
+    ('apps', 'refs/heads/apps', false),
+    ('origin/apps', 'refs/remotes/origin/apps', true),
+  ]) {
+    testWidgets('branch menu creates a tag at $ref', (tester) async {
+      api.otherBranches = ['apps'];
+      api.remoteBranches['/workspace/api'] = ['origin/apps'];
+      await openWorkspace(tester);
+      if (branch == 'origin/apps') {
+        await tester.tap(find.text('远端分支'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(branch).last, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('创建标签…'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('在 $branch 上打标签'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'v1.0');
+      if (push) {
+        await tester.tap(find.byTooltip('更多创建方式'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(push ? '创建并推送' : '创建'));
+      await tester.pumpAndSettle();
+
+      expect(api.tagTargets, [ref]);
+      expect(api.tagActions, [
+        'create:/workspace/api:v1.0',
+        if (push) 'push:/workspace/api:v1.0',
+      ]);
     });
   }
 

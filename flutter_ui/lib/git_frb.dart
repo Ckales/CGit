@@ -48,6 +48,13 @@ class GitError implements Exception {
   String toString() => message;
 }
 
+class CheckoutInWorktree implements Exception {
+  const CheckoutInWorktree(this.refName, this.path);
+
+  final String refName;
+  final String path;
+}
+
 /// Turns the `Result<_, String>` that every core function returns into a Dart
 /// exception, so call sites see one failure shape rather than two.
 Future<T> _guard<T>(Future<T> Function() call) async {
@@ -162,8 +169,8 @@ class Git {
   /// Check out any ref — a branch, a remote branch, a tag or a sha. Core
   /// shells out so git can DWIM `origin/foo` into a local tracking branch and
   /// detach HEAD cleanly for a tag.
-  Future<String> checkoutRef(String refName) =>
-      _guard(() => rust.checkoutRef(path: repo, refName: refName));
+  Future<void> checkoutRef(String refName) =>
+      _checkout(refName, () => rust.checkoutRef(path: repo, refName: refName));
 
   /// One file's history, newest first.
   Future<List<CommitInfo>> fileHistory(String file, {int limit = 100}) =>
@@ -435,7 +442,13 @@ class Git {
   /// LFS smudge filter still run and local changes are carried across the way
   /// git decides — not the way we would have to re-derive.
   Future<void> checkout(String name) =>
-      _guard(() => rust.checkoutBranch(path: repo, name: name));
+      _checkout(name, () => rust.checkoutBranch(path: repo, name: name));
+
+  Future<void> _checkout(
+      String refName, Future<String?> Function() action) async {
+    final worktree = await _guard(action);
+    if (worktree != null) throw CheckoutInWorktree(refName, worktree);
+  }
 
   Future<void> createBranch(String name,
           {String? base, bool checkout = true}) =>

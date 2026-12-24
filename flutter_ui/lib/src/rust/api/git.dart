@@ -14,7 +14,7 @@ Future<List<FileStatus>> getStatus({required String path}) =>
 Future<List<BranchInfo>> getBranches({required String path}) =>
     RustLib.instance.api.crateApiGitGetBranches(path: path);
 
-Future<void> checkoutBranch({required String path, required String name}) =>
+Future<String?> checkoutBranch({required String path, required String name}) =>
     RustLib.instance.api.crateApiGitCheckoutBranch(path: path, name: name);
 
 Future<void> createBranch(
@@ -80,7 +80,7 @@ Future<String> deleteRemoteBranch(
     RustLib.instance.api.crateApiGitDeleteRemoteBranch(
         path: path, remote: remote, branch: branch);
 
-Future<String> checkoutRef({required String path, required String refName}) =>
+Future<String?> checkoutRef({required String path, required String refName}) =>
     RustLib.instance.api.crateApiGitCheckoutRef(path: path, refName: refName);
 
 Future<List<String>> getCommitMessages(

@@ -146,8 +146,6 @@ void main() {
     });
 
     test('an extra deletion inside a modification keeps its row', () {
-      // More `-` than `+` is still a modification: the leftover stays a row so
-      // the two versions remain aligned. A pure deletion is not this case.
       final rows = pairHunkLines('@@ -1,3 +1,2 @@\n-a\n-b\n+A\n c\n')!.rows;
       expect(rows.map((r) => r.type), [RowType.mod, RowType.del, RowType.ctx]);
       expect(rows[1].right, isNull,
@@ -161,41 +159,44 @@ void main() {
           [3, 2],
         ],
       );
-      expect(deletionFragments('@@ -1,3 +1,2 @@\n-a\n-b\n+A\n c\n'), isEmpty,
-          reason: 'a leftover inside a modification is a row, not a fragment');
     });
 
-    test('a pure deletion is a divider fragment, not a blank row', () {
-      // The screenshot case: several `-` lines and no `+` after them. Padding
-      // the new side with empty cells made that removal look like an insertion.
-      const hunk = '@@ -3,4 +3,1 @@\n keep\n-gone one\n-gone two\n tail\n';
+    test('keeps pure deletions between context lines', () {
+      const hunk = '@@ -3,4 +3,2 @@\n keep\n-gone one\n-gone two\n tail\n';
       final rows = pairHunkLines(hunk)!.rows;
-      expect(rows.map((r) => r.type), [RowType.ctx, RowType.ctx]);
-      expect(rows.every((r) => r.left != null && r.right != null), isTrue,
-          reason: 'neither side grows a blank for the removed lines');
       expect(
-        rows.map((r) => [r.left?.no, r.right?.no, r.left?.text]),
+        rows.map(
+            (r) => [r.type, r.left?.no, r.right?.no, r.left?.text, r.picks]),
         [
-          [3, 3, 'keep'],
-          [6, 4, 'tail'],
+          [RowType.ctx, 3, 3, 'keep', <int>[]],
+          [
+            RowType.del,
+            4,
+            null,
+            'gone one',
+            [1]
+          ],
+          [
+            RowType.del,
+            5,
+            null,
+            'gone two',
+            [2]
+          ],
+          [RowType.ctx, 6, 4, 'tail', <int>[]],
         ],
       );
-
-      final fragments = deletionFragments(hunk);
-      expect(fragments, hasLength(1));
-      expect(fragments.single.before, 1, reason: 'after the kept line');
-      expect(fragments.single.lines, 2);
-      expect(fragments.single.picks, [1, 2],
-          reason: 'clicking the fragment stages both removed lines');
     });
 
-    test('a deletion at the end of the hunk still has a fragment', () {
-      const hunk = '@@ -1,2 +1,1 @@\n keep\n-gone\n';
-      expect(pairHunkLines(hunk)!.rows, hasLength(1));
-      final fragment = deletionFragments(hunk).single;
-      expect(fragment.before, 1);
-      expect(fragment.lines, 1);
-      expect(fragment.picks, [1]);
+    test('keeps a deletion at the end of the hunk with no newline marker', () {
+      const hunk =
+          '@@ -1,2 +1,1 @@\n keep\n-gone\n\\ No newline at end of file\n';
+      final row = pairHunkLines(hunk)!.rows.last;
+      expect(row.type, RowType.del);
+      expect(row.left?.no, 2);
+      expect(row.left?.text, 'gone');
+      expect(row.right, isNull);
+      expect(row.picks, [1]);
     });
 
     test('carries the body indices that staging needs', () {

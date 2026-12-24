@@ -163,11 +163,7 @@ class PairedHunk {
 /// versions instead of two unrelated rows. A side's line number only advances
 /// when that side has a line.
 ///
-/// Pure deletions are not padded with an empty cell on the new side. That gap
-/// is what made a removal look like an insertion (a full-height blank) or like
-/// a hatch floating next to the surviving code. [deletionFragments] turns the
-/// same run into one polygon on the divider, the way the side-by-side viewer
-/// draws a deleted fragment.
+/// An unpaired line is kept on its own side with an empty counterpart.
 ///
 /// `picks` carries the original body indices, so [buildPartialHunk] can stage
 /// exactly the rows the user selected.
@@ -229,15 +225,6 @@ PairedHunk? pairHunkLines(String hunk) {
     for (var k = 0; k < n; k++) {
       final d = k < dels.length ? dels[k] : null;
       final a = k < adds.length ? adds[k] : null;
-      // A deletion with nothing inserted in the whole run is not a row.
-      // Emitting one would pad the new side with a blank the height of the
-      // removed code, which is the "this looks added" reading. A leftover
-      // inside a modification (more `-` than `+`) still needs its row so the
-      // two versions stay aligned; only the pure run is a fragment.
-      if (d != null && a == null && adds.isEmpty) {
-        oldNo++;
-        continue;
-      }
       final picks = <int>[];
       if (d != null) picks.add(d.idx);
       if (a != null) picks.add(a.idx);
@@ -252,83 +239,6 @@ PairedHunk? pairHunkLines(String hunk) {
     }
   }
   return PairedHunk(head, rows);
-}
-
-/// One removed run, drawn on the divider between the two panes.
-///
-/// [before] is the number of paired rows above the run, so the polygon's left
-/// edge starts there. [lines] is how many old lines were removed. The right
-/// edge collapses to a point on the boundary after [before]: the new file has
-/// no lines there. That is the JetBrains deleted fragment — a gray trapezoid
-/// in the stripe, not a blank row and not a hatch beside the surviving code.
-class DeletionFragment {
-  const DeletionFragment(this.before, this.lines, this.picks);
-  final int before;
-  final int lines;
-
-  /// Body indices of the `-` lines, so clicking the fragment stages the deletion.
-  final List<int> picks;
-}
-
-/// Removed runs that [pairHunkLines] deliberately does not turn into rows.
-///
-/// A deletion that sits inside a modification (more `-` than `+`) is not one of
-/// these: that leftover still needs a row so the two versions stay aligned.
-/// Only a run with no following `+` lines is a fragment.
-List<DeletionFragment> deletionFragments(String hunk) {
-  final lines = hunk.replaceFirst(RegExp(r'\n$'), '').split('\n');
-  if (parseHunkHeader(lines[0]) == null) return const [];
-  final body = lines.sublist(1);
-
-  final out = <DeletionFragment>[];
-  var i = 0;
-  var before = 0;
-
-  void skipMarkers() {
-    while (i < body.length && body[i].startsWith('\\')) {
-      i++;
-    }
-  }
-
-  while (i < body.length) {
-    if (body[i].startsWith('\\')) {
-      i++;
-      continue;
-    }
-    if (!body[i].startsWith('+') && !body[i].startsWith('-')) {
-      before++;
-      i++;
-      continue;
-    }
-
-    final start = i;
-    final dels = <int>[];
-    while (i < body.length && body[i].startsWith('-')) {
-      dels.add(i);
-      i++;
-    }
-    skipMarkers();
-    var adds = 0;
-    while (i < body.length && body[i].startsWith('+')) {
-      adds++;
-      i++;
-    }
-    skipMarkers();
-    if (i == start) {
-      i++;
-      continue;
-    }
-
-    final paired = dels.length < adds ? dels.length : adds;
-    if (adds == 0 && dels.isNotEmpty) {
-      out.add(DeletionFragment(before, dels.length, dels));
-    }
-    // Rows emitted for this change: the paired lines, plus an addition row for
-    // every extra `+`. Extra `-` lines stay as rows (see pairHunkLines) so they
-    // are not fragments.
-    before += paired + (adds - paired);
-  }
-  return out;
 }
 
 class LinePart {

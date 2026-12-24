@@ -144,7 +144,7 @@ pub fn get_branches(path: String) -> Result<Vec<cgit_core::BranchInfo>, String> 
     cgit_core::get_branches(path)
 }
 
-pub fn checkout_branch(path: String, name: String) -> Result<(), String> {
+pub fn checkout_branch(path: String, name: String) -> Result<Option<String>, String> {
     cgit_core::checkout_branch(path, name)
 }
 
@@ -218,7 +218,7 @@ pub fn delete_remote_branch(
     cgit_core::delete_remote_branch(path, remote, branch)
 }
 
-pub fn checkout_ref(path: String, ref_name: String) -> Result<String, String> {
+pub fn checkout_ref(path: String, ref_name: String) -> Result<Option<String>, String> {
     cgit_core::checkout_ref(path, ref_name)
 }
 

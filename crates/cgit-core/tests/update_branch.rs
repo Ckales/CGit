@@ -169,6 +169,54 @@ fn update_branch_in_another_worktree_reports_path_without_touching_it() {
 }
 
 #[test]
+fn checkout_branch_in_another_worktree_returns_destination() {
+    let f = Fixture::new();
+    git(&f.work, &["branch", "test"]);
+    git(
+        &f.work,
+        &["update-ref", "refs/remotes/origin/test", &f.before],
+    );
+    let linked = f.root.join("另一个 worktree\nwith newline");
+    git(
+        &f.work,
+        &["worktree", "add", linked.to_str().unwrap(), "test"],
+    );
+    let path = f.work.to_str().unwrap();
+    let linked = linked.canonicalize().unwrap();
+    let linked_path = linked.to_str().unwrap();
+    std::fs::write(linked.join("local.txt"), "keep me").unwrap();
+
+    assert_eq!(
+        cgit_core::checkout_branch(path.into(), "test".into())
+            .unwrap()
+            .as_deref(),
+        Some(linked_path)
+    );
+    assert_eq!(
+        cgit_core::checkout_ref(path.into(), "origin/test".into())
+            .unwrap()
+            .as_deref(),
+        Some(linked_path)
+    );
+    let workspace = cgit_core::open_workspace(linked_path.into()).unwrap();
+    assert_eq!(workspace.root, linked_path);
+    assert_eq!(workspace.repos[0].branch, "test");
+    assert_eq!(git(&f.work, &["branch", "--show-current"]), "offline");
+    assert_eq!(git(&linked, &["branch", "--show-current"]), "test");
+    assert_eq!(
+        std::fs::read_to_string(linked.join("local.txt")).unwrap(),
+        "keep me"
+    );
+
+    git(&f.work, &["branch", "available"]);
+    assert_eq!(
+        cgit_core::checkout_branch(path.into(), "available".into()).unwrap(),
+        None
+    );
+    assert_eq!(git(&f.work, &["branch", "--show-current"]), "available");
+}
+
+#[test]
 fn update_unchecked_branch_refuses_non_fast_forward() {
     let f = Fixture::new();
     f.other_branch();

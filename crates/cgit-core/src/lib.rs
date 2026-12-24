@@ -377,10 +377,25 @@ pub fn get_branches(path: String) -> Result<Vec<BranchInfo>, String> {
 /// (only the low-level worktree-state write used for clone), so a hand-rolled
 /// one would skip post-checkout hooks and the LFS smudge filter and would have
 /// to re-derive git's own rules for carrying local changes across branches.
-/// `git checkout` also resolves branch / tag / sha / detached in one go.
-pub fn checkout_branch(path: String, name: String) -> Result<(), String> {
-    run_git(&path, &["checkout", name.as_str()])?;
-    Ok(())
+/// Returns the destination when the local branch is already in another worktree.
+pub fn checkout_branch(path: String, name: String) -> Result<Option<String>, String> {
+    let Err(error) = run_git(&path, &["checkout", name.as_str()]) else {
+        return Ok(None);
+    };
+    let branch_ref = format!("refs/heads/{name}");
+    let Ok(Some(worktree)) = branch_worktree(&path, &branch_ref) else {
+        return Err(error);
+    };
+    let (Ok(current), Ok(destination)) = (
+        std::fs::canonicalize(&path),
+        std::fs::canonicalize(&worktree),
+    ) else {
+        return Err(error);
+    };
+    if current == destination || !destination.join(".git").exists() {
+        return Err(error);
+    }
+    Ok(Some(worktree))
 }
 
 pub fn create_branch(
@@ -409,7 +424,7 @@ pub fn create_branch(
     }
     run_git(&path, &args)?;
     if checkout {
-        return checkout_branch(path, name);
+        run_git(&path, &["checkout", name.as_str()])?;
     }
     Ok(())
 }
@@ -668,10 +683,10 @@ pub fn delete_remote_branch(
 /// short name — created and set to track it when missing, switched to when it
 /// already exists. `git checkout origin/foo` on its own only detaches HEAD,
 /// which is not what a branch row means by 检出. A tag or sha still detaches.
-pub fn checkout_ref(path: String, ref_name: String) -> Result<String, String> {
+pub fn checkout_ref(path: String, ref_name: String) -> Result<Option<String>, String> {
     if let Some(local) = remote_tracking_local_name(&path, &ref_name)? {
         if local_branch_exists(&path, &local)? {
-            return run_git(&path, &["checkout", local.as_str()]);
+            return checkout_branch(path, local);
         }
         return run_git(
             &path,
@@ -682,9 +697,10 @@ pub fn checkout_ref(path: String, ref_name: String) -> Result<String, String> {
                 "--track",
                 ref_name.as_str(),
             ],
-        );
+        )
+        .map(|_| None);
     }
-    run_git(&path, &["checkout", ref_name.as_str()])
+    checkout_branch(path, ref_name)
 }
 
 /// `origin/feature/foo` → `feature/foo`, using the longest configured remote
@@ -2966,6 +2982,19 @@ pub fn update_branch(path: &str, name: &str) -> Result<String, String> {
     }
 
     let branch_ref = format!("refs/heads/{name}");
+    if let Some(worktree) = branch_worktree(path, &branch_ref)? {
+        return Err(format!(
+            "分支「{name}」正在工作区「{worktree}」中使用，请在该工作区执行更新。"
+        ));
+    }
+
+    run_git(
+        path,
+        &["fetch", &remote, &format!("refs/heads/{on_remote}:{branch_ref}")],
+    )
+}
+
+fn branch_worktree(path: &str, branch_ref: &str) -> Result<Option<String>, String> {
     // NUL-delimited porcelain preserves spaces, newlines and non-ASCII paths.
     let worktrees = run_git(path, &["worktree", "list", "--porcelain", "-z"])?;
     for entry in worktrees.split("\0\0") {
@@ -2978,19 +3007,13 @@ pub fn update_branch(path: &str, name: &str) -> Result<String, String> {
                 branch = Some(value);
             }
         }
-        if branch == Some(branch_ref.as_str()) {
+        if branch == Some(branch_ref) {
             if let Some(worktree) = worktree {
-                return Err(format!(
-                    "分支「{name}」正在工作区「{worktree}」中使用，请在该工作区执行更新。"
-                ));
+                return Ok(Some(worktree.to_string()));
             }
         }
     }
-
-    run_git(
-        path,
-        &["fetch", &remote, &format!("refs/heads/{on_remote}:{branch_ref}")],
-    )
+    Ok(None)
 }
 
 /// Push one branch without checking it out. With an upstream it pushes to that

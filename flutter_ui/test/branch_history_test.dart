@@ -11,14 +11,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _GitApi extends RustLibApi {
+  static const worktreePath = '/worktrees/feature';
+
   String currentBranch = 'main';
   final checkouts = <String>[];
   final remoteCheckouts = <String>[];
   String? checkoutFailure;
+  String? checkoutWorktree;
   final graphRefs = <String?>[];
   final searchRefs = <String?>[];
   final graphs = <String, Completer<List<GraphCommit>>>{};
   final searches = <String, Completer<List<CommitInfo>>>{};
+
+  String branchAt(String path) =>
+      path == worktreePath ? 'feature' : currentBranch;
 
   GraphCommit commit(String name) => GraphCommit(
       id: name == 'main' ? '1111111' : '2222222',
@@ -30,8 +36,8 @@ class _GitApi extends RustLibApi {
 
   @override
   Future<Workspace> crateApiWatchOpenWorkspace({required String path}) async =>
-      const Workspace(root: '/demo', repos: [
-        RepoRef(path: '/demo', name: 'demo', branch: 'main'),
+      Workspace(root: path, repos: [
+        RepoRef(path: path, name: path.split('/').last, branch: branchAt(path)),
       ]);
 
   @override
@@ -42,30 +48,33 @@ class _GitApi extends RustLibApi {
   Future<List<BranchInfo>> crateApiGitGetBranches(
           {required String path}) async =>
       [
-        BranchInfo(name: 'main', isCurrent: currentBranch == 'main'),
-        BranchInfo(name: 'feature', isCurrent: currentBranch == 'feature'),
+        BranchInfo(name: 'main', isCurrent: branchAt(path) == 'main'),
+        BranchInfo(name: 'feature', isCurrent: branchAt(path) == 'feature'),
       ];
 
   @override
-  Future<void> crateApiGitCheckoutBranch(
+  Future<String?> crateApiGitCheckoutBranch(
       {required String path, required String name}) async {
     checkouts.add(name);
     if (checkoutFailure != null) throw checkoutFailure!;
+    if (checkoutWorktree != null) return checkoutWorktree;
     currentBranch = name;
+    return null;
   }
 
   @override
-  Future<String> crateApiGitCheckoutRef(
+  Future<String?> crateApiGitCheckoutRef(
       {required String path, required String refName}) async {
     remoteCheckouts.add(refName);
+    if (checkoutWorktree != null) return checkoutWorktree;
     currentBranch = 'feature';
-    return '';
+    return null;
   }
 
   @override
   Future<Tracking> crateApiGitGetBranchTracking({required String path}) async =>
       Tracking(
-          branch: currentBranch,
+          branch: branchAt(path),
           upstream: '',
           ahead: BigInt.zero,
           behind: BigInt.zero);
@@ -81,8 +90,9 @@ class _GitApi extends RustLibApi {
   Future<List<GraphCommit>> crateApiGitGetGraph(
       {required String path, required BigInt limit, String? refName}) async {
     graphRefs.add(refName);
-    if (graphs.containsKey(currentBranch)) return graphs[currentBranch]!.future;
-    return [commit(refName?.split('/').last ?? currentBranch)];
+    final branch = branchAt(path);
+    if (graphs.containsKey(branch)) return graphs[branch]!.future;
+    return [commit(refName?.split('/').last ?? branch)];
   }
 
   @override
@@ -151,6 +161,7 @@ void main() {
     api.checkouts.clear();
     api.remoteCheckouts.clear();
     api.checkoutFailure = null;
+    api.checkoutWorktree = null;
     api.graphRefs.clear();
     api.searchRefs.clear();
     api.graphs.clear();
@@ -248,6 +259,33 @@ void main() {
     expect(find.text('main history'), findsOneWidget);
     expect(find.text('feature history'), findsNothing);
     expect(find.text('local changes prevent checkout'), findsOneWidget);
+  });
+
+  testWidgets('checkout offers the worktree that already has the branch',
+      (tester) async {
+    await openRepo(tester);
+    api.checkoutWorktree = _GitApi.worktreePath;
+
+    await tester.tap(find.text('feature'));
+    await tester.pumpAndSettle();
+    expect(find.text('分支已在另一工作树检出'), findsOneWidget);
+    expect(find.textContaining(_GitApi.worktreePath), findsOneWidget);
+    expect(find.text('操作失败'), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('main history'), findsOneWidget);
+
+    await tester.tap(find.text('远端分支'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('origin/feature'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开工作树'));
+    await tester.pumpAndSettle();
+    expect(find.text('feature history'), findsOneWidget);
+    expect(find.text('main history'), findsNothing);
+    expect(api.currentBranch, 'main');
+    expect(api.checkouts, ['feature']);
+    expect(api.remoteCheckouts, ['origin/feature']);
   });
 
   testWidgets('late history responses cannot replace the latest branch',

@@ -212,57 +212,67 @@ void main() {
     expect(find.text('+c'), findsOneWidget);
   });
 
-  testWidgets('a pure deletion is a gray divider fragment, not a blank row',
+  testWidgets('split view shows all 27 removed lines and can stage one',
       (tester) async {
-    const removed = '@@ -3,4 +3,1 @@\n keep\n-gone one\n-gone two\n tail\n';
+    final removed = List.generate(27, (i) => '  "deleted_${705 + i}": true,');
+    final patch =
+        '@@ -702,33 +702,6 @@\n before one\n before two\n before three\n'
+        '${removed.map((line) => '-$line\n').join()} after one\n after two\n after three\n';
+    final starts = changeBlockRows(patch, split: true);
+    expect(starts, [3]);
+    final blockKey = GlobalKey();
     String? applied;
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(_host(DiffPane(
-      hunks: const [removed],
+      file: 'settings.json',
+      hunks: [patch],
       mode: DiffMode.split,
+      blockKeys: {'0:${starts.single}': blockKey},
       onApply: (p, _) => applied = p,
     )));
 
-    // The removed lines are not rows. A row would paint a full-height blank
-    // on the new side, which is what read as an insertion.
-    expect(find.text('gone one'), findsNothing);
-    expect(find.text('gone two'), findsNothing);
-    // Context is drawn once per pane, so both sides still show it.
-    expect(find.text('keep'), findsNWidgets(2));
-    expect(find.text('tail'), findsNWidgets(2));
+    final before = tester.getRect(find.text('before three').first);
+    final after = tester.getRect(find.text('after one').last);
+    final first = find.text(removed.first, findRichText: true);
+    final firstRect = tester.getRect(first);
+    expect(tester.getRect(find.byKey(blockKey)).top, firstRect.top);
+    expect(firstRect.top, greaterThanOrEqualTo(before.bottom));
+    for (final (i, line) in removed.indexed) {
+      final text = find.text(line, findRichText: true);
+      expect(text, findsOneWidget);
+      final rect = tester.getRect(text);
+      final gutter = tester.getRect(find.text('${705 + i}').first);
+      expect(rect.left, lessThan(500));
+      expect(gutter.top, rect.top);
+      expect(rect.bottom, lessThanOrEqualTo(after.top));
+    }
+    expect(find.text('732'), findsOneWidget);
+    expect(tester.getRect(find.text('after one').first).top, after.top);
+    expect(tester.getRect(find.text('705').last).top, after.top);
 
-    final drawn = tester
-        .widgetList<CustomPaint>(find.byType(CustomPaint))
-        .map((paint) => paint.painter)
-        .whereType<DeletionFragmentPainter>()
-        .where((painter) => painter.fill == Palette.dark.deletedFragment)
-        .toList();
-    expect(drawn, hasLength(2),
-        reason: 'one stripe slice per removed line, not a blank editor row');
-    expect(drawn.first.topOpen, isFalse);
-    expect(drawn.last.bottomOpen, isFalse,
-        reason: 'the run pinches closed on its last line');
-
-    // The polygon sits in the stripe — not a rectangle filling either editor.
-    final paints = find.byWidgetPredicate((widget) =>
-        widget is CustomPaint &&
-        widget.painter is DeletionFragmentPainter &&
-        (widget.painter! as DeletionFragmentPainter).fill ==
-            Palette.dark.deletedFragment);
-    final slot = tester.getRect(paints.first);
-    final keep = tester.getRect(find.text('keep').first);
-    expect(slot.left, lessThan(keep.right),
-        reason: 'the fragment lives in the divider, not in the editor');
-    expect(slot.width, lessThan(80),
-        reason: 'the fragment is the divider, not an editor column');
-    expect(slot.height, lessThan(keep.height * 1.5),
-        reason: 'a slice is one line; the run is the stack of slices');
-
-    await tester.tap(paints.first);
+    await tester.tap(find.text('705').first);
     await tester.pump();
     await tester.tap(find.text('暂存选中行'));
-    expect(applied, contains('-gone one'));
-    expect(applied, contains('-gone two'));
-    expect(applied, isNot(contains('+gone')));
+    expect(applied, contains('-${removed.first}\n'));
+    expect(applied, isNot(contains('-${removed[1]}\n')));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('split view shows the old text of an entirely deleted file',
+      (tester) async {
+    await tester.pumpWidget(_host(const PatchPreview(
+      file: 'old.txt',
+      mode: DiffMode.split,
+      text: 'diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n'
+          '--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n'
+          '-former first line\n-former last line\n',
+    )));
+    expect(find.text('former first line', findRichText: true), findsOneWidget);
+    expect(find.text('former last line', findRichText: true), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('0'), findsNothing);
   });
 
   testWidgets('an empty patch says so instead of rendering nothing',

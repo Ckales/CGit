@@ -97,10 +97,10 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiGitApplyPatch(
       {required String path, required String patch});
 
-  Future<void> crateApiGitCheckoutBranch(
+  Future<String?> crateApiGitCheckoutBranch(
       {required String path, required String name});
 
-  Future<String> crateApiGitCheckoutRef(
+  Future<String?> crateApiGitCheckoutRef(
       {required String path, required String refName});
 
   Future<String> crateApiGitCherryPick(
@@ -481,7 +481,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiGitCheckoutBranch(
+  Future<String?> crateApiGitCheckoutBranch(
       {required String path, required String name}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -492,7 +492,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             funcId: 5, port: port_);
       },
       codec: SseCodec(
-        decodeSuccessData: sse_decode_unit,
+        decodeSuccessData: sse_decode_opt_String,
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiGitCheckoutBranchConstMeta,
@@ -507,7 +507,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<String> crateApiGitCheckoutRef(
+  Future<String?> crateApiGitCheckoutRef(
       {required String path, required String refName}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
@@ -518,7 +518,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             funcId: 6, port: port_);
       },
       codec: SseCodec(
-        decodeSuccessData: sse_decode_String,
+        decodeSuccessData: sse_decode_opt_String,
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiGitCheckoutRefConstMeta,

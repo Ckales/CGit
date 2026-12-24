@@ -20,8 +20,9 @@ const _repos = [
 class _GitApi extends RustLibApi {
   var fetched = Completer<void>();
   List<RepoRef> repos = _repos;
-  int fetches = 0;
+  final fetches = <String>[];
   final fetchGates = <String, Completer<void>>{};
+  final fetchFailures = <String, String>{};
   final branchUpdates = <String>[];
   final branchPushes = <String>[];
   final createdBranches = <String>[];
@@ -42,8 +43,9 @@ class _GitApi extends RustLibApi {
   void reset() {
     fetched = Completer<void>();
     repos = _repos;
-    fetches = 0;
+    fetches.clear();
     fetchGates.clear();
+    fetchFailures.clear();
     branchUpdates.clear();
     branchPushes.clear();
     createdBranches.clear();
@@ -93,9 +95,11 @@ class _GitApi extends RustLibApi {
 
   @override
   Future<String> crateApiGitGitFetch({required String path}) async {
-    fetches++;
-    await (fetchGates[path] ?? fetched).future;
-    if (fetchFailure != null) throw fetchFailure!;
+    fetches.add(path);
+    final gate = fetchGates[path] ?? fetched;
+    if (!gate.isCompleted) await gate.future;
+    final failure = fetchFailures[path] ?? fetchFailure;
+    if (failure != null) throw failure;
     return '';
   }
 
@@ -217,7 +221,7 @@ void main() {
     await tester.pumpWidget(CGitApp(startPath: '/workspace', prefs: prefs));
     await tester.pumpAndSettle();
 
-    expect(api.fetches, 2);
+    expect(api.fetches, ['/workspace/api', '/workspace/web']);
     expect(find.text('↓3'), findsNothing);
 
     await tester.runAsync(() async {
@@ -240,7 +244,7 @@ void main() {
       (tester) async {
     api.fetchGates['/workspace/web'] = Completer<void>();
     await openWorkspace(tester);
-    expect(api.fetches, 2);
+    expect(api.fetches, ['/workspace/api', '/workspace/web']);
 
     await updateCurrentBranch(tester);
     expect(api.branchUpdates, ['/workspace/api:main']);
@@ -380,6 +384,20 @@ void main() {
     await tester.tap(find.text('更新').last);
     await tester.pumpAndSettle();
     expect(api.branchUpdates, ['/workspace/web:develop']);
+    expect(find.text('workspace / api'), findsOneWidget);
+  });
+
+  testWidgets('repo menu fetches only the clicked repo', (tester) async {
+    await openWorkspace(tester);
+    api.fetches.clear();
+    await openRepoMenu(tester, 'web');
+    await tester.enterText(find.byType(TextField).last, '抓取');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('抓取').last);
+    await tester.pumpAndSettle();
+
+    expect(api.fetches, ['/workspace/web']);
+    expect(api.pulls, isEmpty);
     expect(find.text('workspace / api'), findsOneWidget);
   });
 
@@ -538,6 +556,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     expect(tester.widget<SelectableText>(details).data, contains(error));
+  });
+
+  testWidgets('fetch button fetches the whole workspace from any selection',
+      (tester) async {
+    await openWorkspace(tester);
+    await tester.tap(find.text('web').last);
+    await tester.pumpAndSettle();
+    api.fetches.clear();
+
+    await tester.tap(find.text('抓取'));
+    await tester.pumpAndSettle();
+
+    expect(api.fetches, ['/workspace/api', '/workspace/web']);
+    expect(api.pulls, isEmpty);
+    expect(find.text('抓取完成。已抓取 2 个仓库'), findsOneWidget);
+  });
+
+  testWidgets('fetch shortcut continues after a repo fails', (tester) async {
+    await openWorkspace(tester);
+    api.fetches.clear();
+    api.fetchFailures['/workspace/api'] = 'fatal: network unavailable';
+
+    final modifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await tester.sendKeyDownEvent(modifier);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+    await tester.sendKeyUpEvent(modifier);
+    await tester.pumpAndSettle();
+
+    expect(api.fetches, ['/workspace/api', '/workspace/web']);
+    expect(find.textContaining('api：fatal: network unavailable'), findsWidgets);
   });
 
   testWidgets('pull button updates every repo after changing the selection',

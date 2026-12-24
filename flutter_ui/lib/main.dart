@@ -618,7 +618,7 @@ class _RepoScreenState extends State<RepoScreen> {
     return tracking;
   }
 
-  Future<void> _refreshPulledRepoTracking(Git git, int opened) async {
+  Future<void> _refreshRepoTracking(Git git, int opened) async {
     if (!mounted || opened != _workspaceOpen) return;
     try {
       final tracking = await git.tracking();
@@ -727,6 +727,10 @@ class _RepoScreenState extends State<RepoScreen> {
                   (git) => branch.isEmpty ? git.push() : git.pushBranch(branch),
                   target: git,
                 )),
+        MenuAction(
+            '抓取',
+            () =>
+                _network('抓取 ${repo.name}', (git) => git.fetch(), target: git)),
         MenuAction.header('${repo.name} · 本地分支'),
         for (final b in locals)
           MenuAction(
@@ -754,6 +758,7 @@ class _RepoScreenState extends State<RepoScreen> {
     String label,
     Future<void> Function() action,
   ) async {
+    final opened = _workspaceOpen;
     try {
       await action();
       if (!mounted || !_workspaceRepos.any((r) => r.path == repo.path)) return;
@@ -767,6 +772,9 @@ class _RepoScreenState extends State<RepoScreen> {
         setState(() => _workspaceRepos = _withRepoBranch(repo.path, branch));
         await _refreshRepoChanges();
       }
+    } on CheckoutInWorktree catch (destination) {
+      await _offerWorktree(destination, opened);
+      return;
     } on GitError catch (e) {
       if (mounted) _fail(e.message);
       return;
@@ -774,6 +782,32 @@ class _RepoScreenState extends State<RepoScreen> {
     if (!mounted) return;
     setState(() => _status =
         repo.path == _repoPath ? '已切换到 $label' : '${repo.name} 已切换到 $label');
+  }
+
+  Future<void> _offerWorktree(CheckoutInWorktree destination, int opened) async {
+    if (!mounted || opened != _workspaceOpen) return;
+    final open = await showAppDialog<bool>(
+      context,
+      title: '分支已在另一工作树检出',
+      body: DialogText('「${destination.refName}」对应的分支位于以下工作树。\n\n'
+          '${destination.path}'),
+      actions: [
+        DialogButton('取消', onTap: () => Navigator.of(context).pop(false)),
+        DialogButton(
+          '打开工作树',
+          kind: DialogButtonKind.primary,
+          onTap: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    );
+    if (open != true || !mounted || opened != _workspaceOpen) return;
+    final repo =
+        _workspaceRepos.where((r) => r.path == destination.path).firstOrNull;
+    if (repo == null) {
+      await _openRepo(destination.path);
+    } else {
+      await _activate(repo.path);
+    }
   }
 
   /// Watch the open repo so changes made outside this app — a commit from the
@@ -1169,6 +1203,7 @@ class _RepoScreenState extends State<RepoScreen> {
     bool followHead = false,
   }) async {
     if (_git == null) return;
+    final opened = _workspaceOpen;
     if (confirm != null && !await _confirm(title: done, body: confirm)) return;
     try {
       await action();
@@ -1189,6 +1224,8 @@ class _RepoScreenState extends State<RepoScreen> {
       }
       await _refresh();
       if (mounted) setState(() => _status = done);
+    } on CheckoutInWorktree catch (destination) {
+      await _offerWorktree(destination, opened);
     } on GitError catch (e) {
       if (mounted) _fail(e.message);
     }
@@ -1670,32 +1707,37 @@ class _RepoScreenState extends State<RepoScreen> {
     }
   }
 
-  Future<void> _fetch() => _network('抓取', (git) => git.fetch());
+  Future<void> _fetch() => _networkWorkspace('抓取', (git) => git.fetch());
 
-  /// Pull the sidebar's workspace in order. Keep the targets fixed even if
+  Future<void> _pull() => _networkWorkspace('拉取', (git) => git.pull());
+
+  /// Run the action in sidebar order. Keep the targets fixed even if
   /// the user switches repos, and let one failure leave the others runnable.
-  Future<void> _pull() {
+  Future<void> _networkWorkspace(
+    String label,
+    Future<String> Function(Git git) action,
+  ) {
     final repos = List<RepoRef>.of(_workspaceRepos);
     final opened = _workspaceOpen;
-    return _network('拉取', (_) async {
+    return _network(label, (_) async {
       final failures = <String>[];
       var last = '';
       for (final (i, repo) in repos.indexed) {
         if (mounted && repos.length > 1) {
-          setState(
-              () => _status = '正在拉取 ${repo.name}（${i + 1}/${repos.length}）…');
+          setState(() =>
+              _status = '正在$label ${repo.name}（${i + 1}/${repos.length}）…');
         }
         final git = Git(repo.path);
         try {
-          last = await git.pull();
+          last = await action(git);
         } on GitError catch (e) {
           failures
               .add(repos.length > 1 ? '${repo.name}：${e.message}' : e.message);
         }
-        await _refreshPulledRepoTracking(git, opened);
+        await _refreshRepoTracking(git, opened);
       }
       if (failures.isNotEmpty) throw GitError(failures.join('；'));
-      return repos.length > 1 ? '已拉取 ${repos.length} 个仓库' : last;
+      return repos.length > 1 ? '已$label ${repos.length} 个仓库' : last;
     }, paths: [for (final repo in repos) repo.path]);
   }
 
@@ -2240,7 +2282,7 @@ class _RepoScreenState extends State<RepoScreen> {
                 _ToolButton(
                     label: '抓取',
                     enabled: _git != null && !_netBusy,
-                    tooltip: '抓取 (⌘T)',
+                    tooltip: multi ? '抓取所有仓库 (⌘T)' : '抓取 (⌘T)',
                     onTap: _fetch),
                 _ToolButton(
                   label: '设置',

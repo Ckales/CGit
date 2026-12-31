@@ -139,7 +139,7 @@ fn collect_repos(dir: &std::path::Path, depth: usize, out: &mut Vec<RepoRef>) {
     }
 }
 
-/// Open a workspace: either a single repo, or a folder holding several repos
+/// Open a workspace: either a single repo, or a folder holding repos
 /// side by side with no `.git` of its own — the usual "one folder per service"
 /// layout. Resolution order matters: an exact repo wins over child repos, which
 /// win over an ancestor repo, so picking a workspace folder can't accidentally
@@ -150,32 +150,32 @@ pub fn open_workspace(path: String) -> Result<Workspace, String> {
         return Err(format!("路径不存在：{path}"));
     }
 
-    let mut repos = Vec::new();
-    if let Some(r) = gix::open(dir).ok().as_ref().and_then(repo_ref) {
-        repos.push(r);
-    }
-    if repos.is_empty() {
-        collect_repos(dir, 2, &mut repos);
-        repos.sort_by(|a, b| a.name.cmp(&b.name));
-    }
-    if repos.is_empty() {
-        // Last resort: the user picked a subfolder of a single repo.
-        if let Some(r) = gix::discover(dir).ok().as_ref().and_then(repo_ref) {
-            repos.push(r);
-        }
-    }
-    if repos.is_empty() {
-        return Err(format!("{path} 及其子目录下没有找到 Git 仓库"));
+    if let Some(repo) = gix::open(dir).ok().as_ref().and_then(repo_ref) {
+        return Ok(Workspace {
+            root: repo.path.clone(),
+            repos: vec![repo],
+        });
     }
 
-    // One repo picked by path/discovery: watch the repo itself. Several repos:
-    // watch the shared parent, which covers all of them in one watcher.
-    let root = if repos.len() == 1 {
-        repos[0].path.clone()
-    } else {
-        path.trim_end_matches('/').to_string()
-    };
-    Ok(Workspace { root, repos })
+    let mut repos = Vec::new();
+    collect_repos(dir, 2, &mut repos);
+    if !repos.is_empty() {
+        repos.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+        // Keep the folder even if only one repository was found inside it.
+        return Ok(Workspace {
+            root: path,
+            repos,
+        });
+    }
+
+    // Last resort: the user picked a subfolder of a single repo.
+    if let Some(repo) = gix::discover(dir).ok().as_ref().and_then(repo_ref) {
+        return Ok(Workspace {
+            root: repo.path.clone(),
+            repos: vec![repo],
+        });
+    }
+    Err(format!("{path} 及其子目录下没有找到 Git 仓库"))
 }
 
 /// Watch the repo root recursively and report debounced changes to `on_change`,
@@ -4141,6 +4141,16 @@ mod tests {
         out.sort_by(|a, b| a.name.cmp(&b.name));
         let names: Vec<&str> = out.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["svc-a", "svc-b", "svc-c"]);
+
+        std::fs::remove_dir_all(ws.join("svc-a")).unwrap();
+        std::fs::remove_dir_all(ws.join("svc-b")).unwrap();
+        let folder = ws.to_string_lossy().into_owned();
+        let workspace = open_workspace(folder.clone()).unwrap();
+        assert_eq!(workspace.root, folder);
+        assert_eq!(workspace.repos.len(), 1);
+        assert_eq!(workspace.repos[0].name, "svc-c");
+        let repo = &workspace.repos[0].path;
+        assert_eq!(&open_workspace(repo.clone()).unwrap().root, repo);
 
         let _ = std::fs::remove_dir_all(&base);
     }

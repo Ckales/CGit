@@ -36,6 +36,7 @@ import 'update_check.dart';
 import 'watch_debounce.dart';
 
 const _initialRefRows = 10;
+const _workspaceRefreshInterval = Duration(seconds: 3);
 
 enum _SidebarGroup { remoteBranches, tags, stashes }
 
@@ -192,9 +193,7 @@ class _RepoScreenState extends State<RepoScreen> {
   String _repoName = '未打开仓库';
   String _repoPath = '';
 
-  /// The workspace root when several repos share one, the repo itself
-  /// otherwise — this is what the project pill names and what goes in the
-  /// recent list.
+  /// The folder opened as a workspace, or the root of a directly opened repo.
   String _workspaceRoot = '';
   String _branch = '';
   String _statusText = '就绪';
@@ -273,10 +272,11 @@ class _RepoScreenState extends State<RepoScreen> {
   bool _settingsOpen = false;
   bool _cloneOpen = false;
 
-  /// Sibling repositories found alongside the open one, for the workspace
-  /// switcher. A single-repo folder leaves this at one entry and the switcher
-  /// stays hidden.
+  /// Repositories in the open workspace, in sidebar order.
   List<RepoRef> _workspaceRepos = const [];
+  Timer? _workspaceTimer;
+  Future<bool>? _workspaceScan;
+  int _repoChangesGeneration = 0;
 
   /// Status of every workspace repo, by path. The
   /// commit dialog lists these, and a non-empty one puts * in the 仓库 list.
@@ -359,9 +359,7 @@ class _RepoScreenState extends State<RepoScreen> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onResume: () {
-      if (_git != null) _refreshRepoChanges();
-    });
+    _lifecycle = AppLifecycleListener(onResume: () => _refreshWorkspace());
     _openRepo(widget.startPath);
     AiSettings.load().then((ai) {
       if (mounted) setState(() => _ai = ai);
@@ -400,6 +398,7 @@ class _RepoScreenState extends State<RepoScreen> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _workspaceTimer?.cancel();
     _watch?.cancel();
     _watchDebounce?.cancel();
     _historyScroll.dispose();
@@ -491,10 +490,6 @@ class _RepoScreenState extends State<RepoScreen> {
       _fail('不是 Git 仓库：$path');
       return;
     }
-    // A workspace can hold sibling repos; the sidebar picker for those is not
-    // built yet, so open the first and keep the rest for when it is.
-    // A workspace can hold sibling repos; keep them for the switcher and open
-    // the one the user asked for when the path names it exactly.
     final repo = workspace.repos.firstWhere(
       (r) => r.path == path,
       orElse: () => workspace.repos.first,
@@ -503,13 +498,90 @@ class _RepoScreenState extends State<RepoScreen> {
       _workspaceRoot = workspace.root;
       _workspaceRepos = workspace.repos;
     });
-    // The root, not the member: a member path reopens as a lone repo.
+    _workspaceTimer?.cancel();
+    final isFolder = workspace.root != repo.path || workspace.repos.length > 1;
+    _workspaceTimer = isFolder
+        ? Timer.periodic(_workspaceRefreshInterval, (_) => _rescanWorkspace())
+        : null;
+    final ready = _setActiveRepo(repo);
     await widget.prefs.rememberRepo(workspace.root);
-    if (!mounted || opened != _workspaceOpen) return;
-    await _setActiveRepo(repo);
+    await ready;
     if (mounted && opened == _workspaceOpen) {
-      unawaited(_backgroundFetch(opened, workspace.repos));
+      unawaited(_backgroundFetch(opened, _workspaceRepos));
     }
+  }
+
+  Future<void> _refreshWorkspace({bool full = false}) async {
+    final opened = _workspaceOpen;
+    final switched = await _rescanWorkspace();
+    if (!mounted || opened != _workspaceOpen || switched || _git == null) {
+      return;
+    }
+    if (full) {
+      await _refresh();
+    } else {
+      await _refreshRepoChanges();
+    }
+  }
+
+  Future<bool> _rescanWorkspace() {
+    if (_workspaceTimer == null) return Future.value(false);
+    return _workspaceScan ??=
+        _scanWorkspace(_workspaceRoot, _workspaceOpen).whenComplete(() {
+      _workspaceScan = null;
+    });
+  }
+
+  /// Reuse the opening scan so folder and linked worktree discovery agree.
+  /// A scan that resolves to an ancestor means this folder is now empty.
+  Future<bool> _scanWorkspace(String root, int opened) async {
+    final workspace = await Git.discover(root);
+    if (!mounted || opened != _workspaceOpen || root != _workspaceRoot) {
+      return false;
+    }
+    final repos = workspace != null && workspace.root == root
+        ? workspace.repos
+        : const <RepoRef>[];
+    final active = repos.where((r) => r.path == _repoPath).firstOrNull;
+    // A menu or confirmation may still be acting on the selected repository.
+    if (active == null &&
+        _git != null &&
+        ModalRoute.of(context)?.isCurrent == false) {
+      return false;
+    }
+    final next = [
+      for (final repo in repos)
+        if (repo.path == active?.path)
+          RepoRef(path: repo.path, name: repo.name, branch: _branch)
+        else
+          repo,
+    ];
+    if (listEquals(next, _workspaceRepos)) return false;
+
+    final paths = {for (final repo in next) repo.path};
+    setState(() {
+      _workspaceRepos = next;
+      _repoChangesGeneration++;
+      _repoChanges = Map.of(_repoChanges)
+        ..removeWhere((p, _) => !paths.contains(p));
+      _repoTracking = Map.of(_repoTracking)
+        ..removeWhere((p, _) => !paths.contains(p));
+      if (_target case WorkingFileDiff(:final repo) when !paths.contains(repo)) {
+        _target = const NoDiff();
+        _diffExpanded = false;
+        _paneBack = null;
+      }
+      if (_paneBack case WorkingFileDiff(:final repo)
+          when !paths.contains(repo)) {
+        _paneBack = null;
+      }
+    });
+    if (active == null) {
+      unawaited(_setActiveRepo(next.firstOrNull, removed: true));
+      return true;
+    }
+    unawaited(_refreshRepoChanges());
+    return false;
   }
 
   /// A fresh workspace needs one fetch before its remote tracking counts are
@@ -549,12 +621,30 @@ class _RepoScreenState extends State<RepoScreen> {
   /// Point the panels at one repo of the open workspace. The sidebar's 仓库
   /// list comes here, not to [_openRepo]: rediscovering from a member's path
   /// finds only that member, and the rest of the list would disappear.
-  Future<void> _setActiveRepo(RepoRef repo) async {
+  Future<void> _setActiveRepo(RepoRef? repo, {bool removed = false}) async {
+    _watch?.cancel();
+    _watchDebounce?.cancel();
     setState(() {
-      _git = Git(repo.path);
-      _repoName = repo.name;
-      if (_repoPath != repo.path) _expandedSidebarGroups.clear();
-      _repoPath = repo.path;
+      _git = repo == null ? null : Git(repo.path);
+      _repoName = repo?.name ?? '未打开仓库';
+      if (_repoPath != repo?.path) _expandedSidebarGroups.clear();
+      _repoPath = repo?.path ?? '';
+      _branch = repo?.branch ?? '';
+      if (removed) {
+        _branches = const [];
+        _remoteBranches = const [];
+        _remotes = const [];
+        _tags = const [];
+        _stashes = const [];
+        _changes = const [];
+        _conflicts = const [];
+        _op = 'none';
+        _tracking = null;
+        _commitOpen = false;
+        _mergeFile = null;
+        _rebasePlan = null;
+        _status = repo == null ? '工作区暂无 Git 仓库' : '就绪';
+      }
       _historyGeneration++;
       _graph = const GraphLayout([], 1);
       _commitDocked = false;
@@ -571,15 +661,16 @@ class _RepoScreenState extends State<RepoScreen> {
       _target = const NoDiff();
       _paneBack = null;
     });
+    if (repo == null) return;
     _startWatching(repo.path);
-    await _refresh();
+    await _refresh(reportErrors: !removed);
   }
 
   /// A click in the sidebar's 仓库 list: switch to
   /// the repo, and dock its commit panel only when it has something to commit.
   Future<void> _openRepoCommit(RepoRef repo) async {
     await _setActiveRepo(repo);
-    if (!mounted) return;
+    if (!mounted || _repoPath != repo.path) return;
     if (_changes.isEmpty) {
       setState(() => _status = '${repo.name} 没有可提交内容');
       return;
@@ -594,9 +685,14 @@ class _RepoScreenState extends State<RepoScreen> {
   /// last refresh.
   Future<void> _refreshRepoChanges() async {
     final opened = _workspaceOpen;
+    final generation = ++_repoChangesGeneration;
     final results =
         await Future.wait([_readRepoChanges(), _readRepoTracking()]);
-    if (!mounted || opened != _workspaceOpen) return;
+    if (!mounted ||
+        opened != _workspaceOpen ||
+        generation != _repoChangesGeneration) {
+      return;
+    }
     setState(() {
       _repoChanges = results[0] as Map<String, List<FileStatus>>;
       _repoTracking = results[1] as Map<String, Tracking>;
@@ -622,7 +718,11 @@ class _RepoScreenState extends State<RepoScreen> {
     if (!mounted || opened != _workspaceOpen) return;
     try {
       final tracking = await git.tracking();
-      if (!mounted || opened != _workspaceOpen) return;
+      if (!mounted ||
+          opened != _workspaceOpen ||
+          !_workspaceRepos.any((repo) => repo.path == git.repo)) {
+        return;
+      }
       setState(() {
         _repoTracking = {..._repoTracking, git.repo: tracking};
         if (git.repo == _repoPath) _tracking = tracking;
@@ -676,9 +776,11 @@ class _RepoScreenState extends State<RepoScreen> {
 
   /// Make [path] the active repo unless it already is. For file actions whose
   /// views (history list, blame) read through [_git].
-  Future<void> _activate(String path) async {
-    if (path == _repoPath) return;
-    await _setActiveRepo(_repoAt(path));
+  Future<bool> _activate(String path) async {
+    final repo = _workspaceRepos.where((r) => r.path == path).firstOrNull;
+    if (repo == null) return false;
+    if (path != _repoPath) await _setActiveRepo(repo);
+    return mounted && path == _repoPath;
   }
 
   /// [_workspaceRepos] with one repo's branch badge replaced.
@@ -813,15 +915,12 @@ class _RepoScreenState extends State<RepoScreen> {
   /// Watch the open repo so changes made outside this app — a commit from the
   /// terminal, a checkout in an IDE — show up without pressing 刷新.
   void _startWatching(String path) {
-    _watch?.cancel();
-    _watchDebounce?.cancel();
-
     // A working-tree edit changes no commit and no branch label, so it gets the
     // light refresh. A checkout or a commit made elsewhere does, and the watcher
     // is the only thing that tells us about those — our own actions call
     // _refresh() directly.
     _watchDebounce = WatchDebounce(
-      onRefresh: (full) => full ? _refresh() : _refreshLight(),
+      onRefresh: (full) => full ? _refresh(reportErrors: false) : _refreshLight(),
     );
 
     _watch = Git(path).watch().listen(
@@ -860,7 +959,7 @@ class _RepoScreenState extends State<RepoScreen> {
 
   /// One reload for everything the window shows; a rebuild is cheap enough not
   /// to split it per list.
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool reportErrors = true}) async {
     final git = _git;
     if (git == null) return;
     final generation = ++_refreshGeneration;
@@ -896,7 +995,10 @@ class _RepoScreenState extends State<RepoScreen> {
       });
       await Future.wait([_loadHistory(), _reloadDiff(), _refreshRepoChanges()]);
     } on GitError catch (e) {
-      if (mounted && git == _git && generation == _refreshGeneration) {
+      if (reportErrors &&
+          mounted &&
+          git == _git &&
+          generation == _refreshGeneration) {
         _fail(e.message);
       }
     }
@@ -1045,7 +1147,7 @@ class _RepoScreenState extends State<RepoScreen> {
         });
       }
     } on GitError catch (e) {
-      if (mounted) _fail(e.message);
+      if (mounted && _target == target) _fail(e.message);
     }
   }
 
@@ -1132,7 +1234,7 @@ class _RepoScreenState extends State<RepoScreen> {
     if (git == null) return;
     try {
       final history = await git.fileHistory(file);
-      if (!mounted) return;
+      if (!mounted || git != _git) return;
       if (history.isEmpty) {
         setState(() => _status = '$file 没有提交历史');
         return;
@@ -1350,13 +1452,11 @@ class _RepoScreenState extends State<RepoScreen> {
       }),
       MenuAction('文件历史', () async {
         beforeView?.call();
-        await _activate(root);
-        await _showFileHistory(path);
+        if (await _activate(root)) await _showFileHistory(path);
       }),
       MenuAction('逐行归属 (blame)', () async {
         beforeView?.call();
-        await _activate(root);
-        await _showBlame(path);
+        if (await _activate(root)) await _showBlame(path);
       }),
     ];
   }
@@ -1367,10 +1467,11 @@ class _RepoScreenState extends State<RepoScreen> {
   /// last refresh. A clean repo would open a
   /// dialog with an empty list and a dead 提交 button.
   Future<void> _openCommitDialog() async {
-    if (_git == null) return;
+    final git = _git;
+    if (git == null) return;
     // The dialog spans the workspace, so any repo with changes is enough.
     final changes = await _readRepoChanges();
-    if (!mounted) return;
+    if (!mounted || git != _git) return;
     setState(() => _repoChanges = changes);
     var any = false;
     for (final files in changes.values) {
@@ -1547,7 +1648,7 @@ class _RepoScreenState extends State<RepoScreen> {
     if (git == null) return;
     try {
       final lines = await git.blame(file);
-      if (!mounted) return;
+      if (!mounted || git != _git) return;
       setState(() {
         _blame = lines;
         _paneBack = _target is BlameTarget ? _paneBack : _target;
@@ -1792,27 +1893,30 @@ class _RepoScreenState extends State<RepoScreen> {
 
   /// Push each repo in turn after a commit that reached several. One refusing
   /// does not stop the rest; the failures come back together.
-  Future<void> _pushRepos(List<String> paths) => _network('推送', (_) async {
-        var last = '';
-        final failures = <String>[];
-        for (final path in paths) {
-          try {
-            last = await pushWithRetry(
-              Git(path),
-              chooseStrategy: _askUpdateStrategy,
-              onProgress: (m) {
-                if (mounted) setState(() => _status = m);
-              },
-            );
-          } on GitError catch (e) {
-            failures.add(paths.length > 1
-                ? '${_repoAt(path).name}：${e.message}'
-                : e.message);
-          }
+  Future<void> _pushRepos(List<String> paths) {
+    final names = {for (final repo in _workspaceRepos) repo.path: repo.name};
+    return _network('推送', (_) async {
+      var last = '';
+      final failures = <String>[];
+      for (final path in paths) {
+        try {
+          last = await pushWithRetry(
+            Git(path),
+            chooseStrategy: _askUpdateStrategy,
+            onProgress: (m) {
+              if (mounted) setState(() => _status = m);
+            },
+          );
+        } on GitError catch (e) {
+          failures.add(paths.length > 1
+              ? '${names[path] ?? path}：${e.message}'
+              : e.message);
         }
-        if (failures.isNotEmpty) throw GitError(failures.join('；'));
-        return last;
-      }, paths: paths);
+      }
+      if (failures.isNotEmpty) throw GitError(failures.join('；'));
+      return last;
+    }, paths: paths);
+  }
 
   /// Right-click on 推送. `--force-with-lease`, so it still refuses to clobber
   /// commits this repo has never seen — but it rewrites the remote branch, so
@@ -2052,9 +2156,7 @@ class _RepoScreenState extends State<RepoScreen> {
         shortcut(LogicalKeyboardKey.enter): () {
           if (_git != null) _openCommitDialog();
         },
-        shortcut(LogicalKeyboardKey.keyR): () {
-          if (_git != null) _refresh();
-        },
+        shortcut(LogicalKeyboardKey.keyR): () => _refreshWorkspace(full: true),
         shortcut(LogicalKeyboardKey.keyT): () {
           if (_git != null && !_netBusy) _fetch();
         },
@@ -2305,8 +2407,10 @@ class _RepoScreenState extends State<RepoScreen> {
               constraints: const BoxConstraints(maxWidth: 360),
               child: _ProjectPill(
                 label: _git == null
-                    ? '未打开仓库'
-                    : multi
+                    ? (_workspaceTimer == null
+                        ? '未打开仓库'
+                        : _projectName(_workspaceRoot))
+                    : _workspaceTimer != null
                         ? '${_projectName(_workspaceRoot)} / $_repoName'
                         : _repoName,
                 tooltip: _git == null ? '打开一个仓库' : where,
@@ -2429,9 +2533,7 @@ class _RepoScreenState extends State<RepoScreen> {
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 6),
         children: [
-          // Only with siblings: a 仓库 list holding one entry is a heading that
-          // tells you nothing.
-          if (_workspaceRepos.length > 1) ...[
+          if (_workspaceTimer != null && _workspaceRepos.isNotEmpty) ...[
             _SectionHead(label: '仓库', palette: p),
             for (final r in _workspaceRepos)
               // Not a ContextMenuRegion: the menu lists the repo's branches,

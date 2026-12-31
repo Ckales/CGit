@@ -215,6 +215,54 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('workspace rescans, retains selection, and recovers when empty',
+      (tester) async {
+    final apiRepo = _repos.first;
+    final webRepo = _repos.last;
+    const worker =
+        RepoRef(path: '/workspace/worker', name: 'worker', branch: 'main');
+    api.repos = [webRepo];
+    await openWorkspace(tester);
+    expect(find.text('workspace / web'), findsOneWidget);
+    expect(find.text('web'), findsOneWidget);
+
+    Future<void> rescan(List<RepoRef> repos) async {
+      api.repos = repos;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+    }
+
+    await rescan([apiRepo, webRepo]);
+    expect(find.text('api'), findsOneWidget);
+    expect(find.text('workspace / web'), findsOneWidget);
+
+    await rescan([webRepo, worker]);
+    expect(find.text('api'), findsNothing);
+    expect(find.text('worker'), findsOneWidget);
+    expect(find.text('workspace / web'), findsOneWidget);
+
+    await tester.tap(find.text('web'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('web · 本地分支'), findsOneWidget);
+    await rescan([worker]);
+    expect(find.text('workspace / web'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await rescan([worker]);
+    expect(find.text('web'), findsNothing);
+    expect(find.text('workspace / worker'), findsOneWidget);
+
+    await rescan([]);
+    expect(find.text('worker'), findsNothing);
+    expect(find.text('工作区暂无 Git 仓库'), findsOneWidget);
+
+    await rescan([apiRepo]);
+    expect(find.text('api'), findsOneWidget);
+    expect(find.text('workspace / api'), findsOneWidget);
+    expect(api.fetches, [webRepo.path]);
+  });
+
   testWidgets('workspace fetch reveals behind counts in the sidebar',
       (tester) async {
     final prefs = await Prefs.load();
